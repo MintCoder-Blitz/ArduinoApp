@@ -24,6 +24,8 @@ import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
@@ -50,6 +52,7 @@ class Arduino_Activity : AppCompatActivity() {
 
     private lateinit var btnConectar: Button
     private lateinit var tvRespuestaArduino: TextView
+    private lateinit var tvOrigenEstado: TextView
 
     private var referenciaEstado: DatabaseReference? = null
     private var listenerEstado: ValueEventListener? = null
@@ -106,6 +109,9 @@ class Arduino_Activity : AppCompatActivity() {
 
         tvRespuestaArduino =
             findViewById(R.id.tvRespuestaArduino)
+
+        tvOrigenEstado =
+            findViewById(R.id.tvOrigenEstado)
 
         val errorConfiguracionFirebase =
             FirebaseServices.initialize(this)
@@ -240,12 +246,14 @@ class Arduino_Activity : AppCompatActivity() {
                             ?: "Sin motivo"
 
                     handler.post {
-                        if (!isFinishing) {
-                            tvRespuestaArduino.text =
-                                "Estado: ${if (seca) "SECA" else "HÚMEDA"}\n" +
-                                        "Humedad: ${humedad?.let { "$it%" } ?: "sin dato"}\n" +
-                                        "Se regó: ${if (seRego) "Sí" else "No"}\n" +
-                                        "Motivo: $motivo"
+                        if (!isFinishing && !escuchandoBluetooth) {
+                            mostrarEstadoDispositivo(
+                                humedad,
+                                seca,
+                                seRego,
+                                motivo,
+                                "FIREBASE"
+                            )
                         }
                     }
                 }
@@ -269,6 +277,14 @@ class Arduino_Activity : AppCompatActivity() {
         comando: String,
         mensajeEnviado: String
     ) {
+        if (bluetoothSocket != null && escuchandoBluetooth) {
+            enviarComandoBluetooth(
+                comando,
+                mensajeEnviado
+            )
+            return
+        }
+
         val errorConfiguracion =
             FirebaseServices.initialize(this)
 
@@ -392,6 +408,14 @@ class Arduino_Activity : AppCompatActivity() {
                 val stream =
                     socket.inputStream
 
+                socket.outputStream.apply {
+                    write(
+                        "ESTADO\n"
+                            .toByteArray(Charsets.UTF_8)
+                    )
+                    flush()
+                }
+
                 bluetoothSocket = socket
                 inputStream = stream
                 escuchandoBluetooth = true
@@ -432,32 +456,14 @@ class Arduino_Activity : AppCompatActivity() {
     ) {
         Thread(
             {
-                val buffer =
-                    ByteArray(1024)
-
                 try {
-                    while (escuchandoBluetooth) {
-                        val bytes =
-                            stream.read(buffer)
+                    stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        while (escuchandoBluetooth) {
+                            val mensaje =
+                                reader.readLine() ?: break
 
-                        if (bytes < 0) {
-                            break
-                        }
-
-                        val mensaje =
-                            String(
-                                buffer,
-                                0,
-                                bytes,
-                                Charsets.UTF_8
-                            ).trim()
-
-                        if (mensaje.isNotEmpty()) {
-                            handler.post {
-                                if (!isFinishing) {
-                                    tvRespuestaArduino.text =
-                                        mensaje
-                                }
+                            if (mensaje.isNotBlank()) {
+                                procesarEstadoBluetooth(mensaje)
                             }
                         }
                     }
@@ -482,6 +488,71 @@ class Arduino_Activity : AppCompatActivity() {
             },
             "hc06-reader"
         ).start()
+    }
+
+    private fun procesarEstadoBluetooth(
+        mensaje: String
+    ) {
+        try {
+            val json =
+                JSONObject(mensaje)
+
+            if (!json.has("humedad_porcentaje")) {
+                mostrarToast(
+                    "El JSON Bluetooth no contiene el estado de humedad"
+                )
+                return
+            }
+
+            val humedad =
+                if (json.isNull("humedad_porcentaje")) {
+                    null
+                } else {
+                    json.optInt("humedad_porcentaje")
+                }
+
+            val seca =
+                json.optBoolean("necesita_riego", false)
+
+            val seRego =
+                json.optBoolean("se_rego", false)
+
+            val motivo =
+                json.optString("motivo", "Sin motivo")
+
+            handler.post {
+                if (!isFinishing && escuchandoBluetooth) {
+                    mostrarEstadoDispositivo(
+                        humedad,
+                        seca,
+                        seRego,
+                        motivo,
+                        "BLUETOOTH"
+                    )
+                }
+            }
+        } catch (error: JSONException) {
+            mostrarToast(
+                "No se pudo interpretar el JSON Bluetooth: ${error.message}"
+            )
+        }
+    }
+
+    private fun mostrarEstadoDispositivo(
+        humedad: Int?,
+        seca: Boolean,
+        seRego: Boolean,
+        motivo: String,
+        origen: String
+    ) {
+        tvOrigenEstado.text =
+            origen
+
+        tvRespuestaArduino.text =
+            "Estado: ${if (seca) "SECA" else "HÚMEDA"}\n" +
+                    "Humedad: ${humedad?.let { "$it%" } ?: "sin dato"}\n" +
+                    "Se regó: ${if (seRego) "Sí" else "No"}\n" +
+                    "Motivo: $motivo"
     }
 
     private fun enviarComandoBluetooth(
