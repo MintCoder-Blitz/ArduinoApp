@@ -13,4 +13,4 @@
 .externalNativeBuild
 .cxx
 local.properties
-firmware/arduino_secrets.h
+firmware/arduino_firebase_prueba/arduino_secrets.h
